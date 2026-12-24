@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ders Bekçisi</title>
+<link rel="manifest" href="manifest.json">
+<style>
+:root{--bg:#14121a;--card:#201d29;--text:#f3f0fa;--muted:#a39db5;--accent:#ff5a4e;--ok:#4cd39a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,sans-serif}
+main{max-width:460px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:20px;margin:0 0 14px}
+.card{background:var(--card);border-radius:18px;padding:18px;margin-bottom:12px}
+#msg{font-size:21px;font-weight:700;text-align:center;min-height:62px}
+#clock{font-size:76px;font-weight:800;text-align:center;font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:var(--text);background:#2e2a3b;border:0;border-radius:12px;padding:11px 14px;width:100%}
+button{cursor:pointer;font-weight:700;margin-top:8px}
+#go{background:var(--accent);font-size:20px;padding:16px}
+label{display:block;color:var(--muted);font-size:14px;margin-top:10px}
+input[type=checkbox]{width:auto;margin-right:8px}
+.bar{height:12px;background:#2e2a3b;border-radius:9px;overflow:hidden;margin:8px 0}
+#fill{height:100%;background:var(--ok);width:0}
+.row{display:flex;justify-content:space-between;gap:8px}
+small{color:var(--muted);display:block;margin-top:8px}
+body.alarm #msg{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<h1>👁️ Ders Bekçisi</h1>
+<div class="card">
+  <div id="msg" aria-live="polite"></div>
+  <div id="clock">25:00</div>
+  <button id="go">Derse başla</button>
+</div>
+<div class="card">
+  <div class="row"><span>Bugün: <b id="done">0</b> / <b id="goalTxt"></b> dk</span><span>🔥 <b id="streak">0</b> gün</span></div>
+  <div class="bar"><div id="fill"></div></div>
+  <div class="row"><span>Kaçış: <b id="esc">0</b></span><span>Pes etme: <b id="quit">0</b></span></div>
+</div>
+<div class="card">
+  <button id="perm">🔔 Bildirimlere izin ver</button>
+  <small id="permTxt"></small>
+  <label>Günlük hedef (dakika)<input id="goal" type="number" min="5" max="720"></label>
+  <label>Bir ders oturumu (dakika)<input id="len" type="number" min="1" max="180"></label>
+  <label>Ders yapmazsam kaç dakikada bir darlasın?<input id="every" type="number" min="1" max="240"></label>
+  <label><input id="strict" type="checkbox">Sıkı mod: sekmeden ayrılırsam süre dursun</label>
+</div>
+<div class="card">
+  <b>Uygulama kapalıyken de sıkıştırsın</b>
+  <label>Ders saati<input id="at" type="time"></label>
+  <button id="ics">📅 Alarmları takvime ekle</button>
+  <small>30 gün boyunca her gün: ders saatinde, 10 ve 30 dakika sonra alarm kurar. İndirilen dosyayı aç ve takvime ekle.</small>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const day=(d=new Date())=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+let S={goal:120,len:25,every:15,strict:true,at:'18:00',hist:{},esc:{},quit:{},run:null};
+try{Object.assign(S,JSON.parse(localStorage.getItem('bekci')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('bekci',JSON.stringify(S))}catch(e){}};
+
+const NAG=["Ders seni bekliyor. Hadi.","Hâlâ başlamadın. Gördüm.","'5 dakika sonra' dedin, o 5 dakika bitti.","Telefonu bırak, kitabı aç. ŞİMDİ.","Akşamki sen, şu anki sana çok kızacak.","Bahane kotan doldu. Başla."];
+let nags=0,lastNag=Date.now(),audio,reg;
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(r=>reg=r).catch(()=>{});
+
+function beep(n){try{audio=audio||new AudioContext();audio.resume();for(let i=0;i<n;i++){const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+i*.3;o.frequency.value=880;g.gain.value=.15;o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.18)}}catch(e){}}
+function notify(body){
+  beep(3);navigator.vibrate&&navigator.vibrate([300,100,300]);
+  if(!('Notification' in window)||Notification.permission!=='granted')return;
+  const o={body,tag:'bekci',renotify:true,requireInteraction:true};
+  const plain=()=>{try{new Notification('Ders Bekçisi',o)}catch(e){}};
+  reg&&reg.active?reg.showNotification('Ders Bekçisi',o).catch(plain):plain();
+}
+function permText(){
+  const p='Notification' in window?Notification.permission:'yok';
+  $('permTxt').textContent=p==='granted'?'Bildirimler açık. Sekme arka planda açık kalmalı.':p==='denied'?'Bildirimler engelli. Tarayıcı ayarlarından izin ver.':p==='yok'?'Bu tarayıcı bildirimi desteklemiyor. Aşağıdaki takvim alarmını kullan.':'Henüz izin vermedin.';
+}
+$('perm').onclick=async()=>{if('Notification' in window){try{await Notification.requestPermission()}catch(e){}}permText();notify('Deneme: artık kaçamazsın.')};
+
+const studied=()=>S.hist[day()]||0;
+function elapsed(){const r=S.run;if(!r)return 0;return Math.min(r.len,((r.away||Date.now())-r.start-r.lost)/1000)}
+function streak(){let d=new Date(),n=0;const ok=()=>(S.hist[day(d)]||0)>=S.goal*60;if(!ok())d.setDate(d.getDate()-1);while(ok()){n++;d.setDate(d.getDate()-1)}return n}
+function credit(sec){S.hist[day()]=studied()+Math.floor(sec)}
+
+function start(){S.run={start:Date.now(),len:S.len*60,lost:0,away:null};nags=0;$('msg').textContent='Güzel. Gözüm üstünde.';document.body.classList.remove('alarm');beep(1);save();render()}
+function finish(){credit(S.run.len);S.run=null;lastNag=Date.now();const m=studied()>=S.goal*60?'Hedef tamam! Bugün serbestsin. 🎉':'Oturum bitti. 5 dakika mola, sonra devam.';$('msg').textContent=m;notify(m);save();render()}
+function giveUp(){
+  const t=prompt('Bırakmak için aynen yaz: pes ediyorum');
+  if(!S.run)return;
+  if((t||'').trim().toLocaleLowerCase('tr')!=='pes ediyorum'){$('msg').textContent='Yazamadın demek ki devam. 😌';return}
+  credit(elapsed());S.quit[day()]=(S.quit[day()]||0)+1;S.run=null;lastNag=Date.now();$('msg').textContent='Pes ettin. Bu kayda geçti.';document.body.classList.add('alarm');save();render();
+}
+$('go').onclick=()=>S.run?giveUp():start();
+
+document.addEventListener('visibilitychange',()=>{
+  const r=S.run;if(!r||!S.strict)return;
+  if(document.hidden){if(elapsed()<r.len){r.away=Date.now();notify('Nereye? Süre durdu. Geri dön!')}}
+  else if(r.away){r.lost+=Date.now()-r.away;r.away=null;S.esc[day()]=(S.esc[day()]||0)+1;$('msg').textContent='Yakaladım. Kaçtığın süre sayılmadı.';document.body.classList.add('alarm')}
+  save();
+});
+
+function render(){
+  const left=S.run?Math.ceil(S.run.len-elapsed()):S.len*60;
+  const txt=String(Math.floor(left/60)).padStart(2,'0')+':'+String(left%60).padStart(2,'0');
+  $('clock').textContent=txt;document.title=S.run?txt+' · Ders':'Ders Bekçisi';
+  $('go').textContent=S.run?'Pes ediyorum':'Derse başla';
+  const total=studied()+elapsed();
+  $('done').textContent=Math.floor(total/60);$('goalTxt').textContent=S.goal;
+  $('fill').style.width=Math.min(100,total/(S.goal*60)*100)+'%';
+  $('streak').textContent=streak();$('esc').textContent=S.esc[day()]||0;$('quit').textContent=S.quit[day()]||0;
+}
+setInterval(()=>{
+  if(S.run){if(elapsed()>=S.run.len)finish()}
+  else if(studied()<S.goal*60&&Date.now()-lastNag>=S.every*60000){
+    lastNag=Date.now();const m=NAG[Math.min(nags++,NAG.length-1)];$('msg').textContent=m;document.body.classList.add('alarm');notify(m);
+  }
+  render();
+},1000);
+
+for(const k of ['goal','len','every','at','strict']){
+  const el=$(k),box=k==='strict';
+  el[box?'checked':'value']=S[k];
+  el.onchange=()=>{
+    if(box)S[k]=el.checked;else if(k==='at')S[k]=el.value||'18:00';else{S[k]=Math.min(+el.max,Math.max(+el.min,Math.round(+el.value)||S[k]));el.value=S[k]}
+    save();render();
+  };
+}
+$('ics').onclick=()=>{
+  const [h,m]=S.at.split(':').map(Number);
+  const f=d=>day(d).replace(/-/g,'')+'T'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0')+'00';
+  const stamp=new Date().toISOString().replace(/[-:]|\.\d+/g,'');
+  const ev=[[0,'📚 Ders vakti. Başla.'],[10,'👀 Başladın mı?'],[30,'🚨 Hâlâ mı? Hemen masaya!']].map(([off,t],i)=>{
+    const d=new Date();d.setHours(h,m+off,0,0);
+    return ['BEGIN:VEVENT','UID:bekci-'+i+'-'+Date.now()+'@ders','DTSTAMP:'+stamp,'DTSTART:'+f(d),'DURATION:PT5M','RRULE:FREQ=DAILY;COUNT=30','SUMMARY:'+t,'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+t,'TRIGGER:PT0M','END:VALARM','END:VEVENT'].join('\r\n');
+  });
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//DersBekcisi//TR',...ev,'END:VCALENDAR'].join('\r\n')],{type:'text/calendar'}));
+  a.download='ders-alarmlari.ics';a.click();
+};
+$('msg').textContent=S.run?'Kaldığın yerden. Devam.':'Bugün ders çalışılacak. Kaçış yok.';
+permText();render();
+</script>
+</body>
+</html>
